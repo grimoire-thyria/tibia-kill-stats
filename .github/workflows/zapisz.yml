@@ -2,12 +2,13 @@ name: Zapisz statystyki zabic
 
 on:
   schedule:
-    # UTC. Co godzine od 2:20 do 9:20 UTC (zima 3:20-10:20, lato 4:20-11:20
-    # czasu polskiego). Swiaty, ktore juz maja dzisiejszy plik, sa pomijane,
-    # a nieswieze (te same liczby co wczoraj) nie sa zapisywane, wiec kazda
-    # kolejna proba dopisuje tylko to, co tibia.com zdazyl przeliczyc.
-    # (2.99.148, autor: ubicia przychodzily dopiero ok. 11.)
-    - cron: '20 2-9 * * *'
+    # UTC. Co godzine PRZEZ CALA DOBE (v2, 03.12.2026). Wczesniej proby byly
+    # tylko rano (2:20-9:20 UTC) i jedno duze opoznienie GitHuba zjadalo je
+    # wszystkie naraz (01-02.12). Plik dostaje nazwe od dnia publikacji,
+    # wiec spozniona proba zapisze sie pod dobra data. Swiat z plikiem
+    # biezacej publikacji jest pomijany bez zapytania, a nieswieze dane
+    # (te same liczby co ostatnio) nie sa zapisywane.
+    - cron: '20 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +20,7 @@ concurrency:
 jobs:
   zapisz:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -29,7 +31,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add data historia
+          git add -A data historia
           git diff --cached --quiet || git commit -m "statystyki $(date -u +%F)"
           git pull --rebase -q || true
           git push
