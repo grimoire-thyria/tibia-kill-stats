@@ -1,5 +1,5 @@
 // ============================================================
-//  KOPIA STATYSTYK ZABIC (The Hunting Grimoire, v2 2.99.199)
+//  KOPIA STATYSTYK ZABIC (The Hunting Grimoire, v3 2.99.202)
 //
 //  Zapisuje statystyki zabic wszystkich swiatow z TibiaData do
 //  data/<swiat>/<RRRR-MM-DD>.json, w tym samym formacie co
@@ -13,8 +13,8 @@
 //  juz byl. Zmiany:
 //  1. NAZWA PLIKU = DZIEN PUBLIKACJI, nie dzien uruchomienia. Tibia.com
 //     przelicza statystyki w nocy: zapisy z 01:06 UTC byly nieswieze,
-//     od 02:44 UTC swieze (audyt roku Thyrii). Przed 02:00 UTC biezace
-//     dane to publikacja z dnia poprzedniego.
+//     od 02:44 UTC swieze (audyt roku Thyrii). Przed granica (v3: 03:00
+//     w Berlinie) biezace dane to publikacja z dnia poprzedniego.
 //  2. SUMA TYGODNIOWA ROZSTRZYGA: last_week_killed publikacji X to suma
 //     last_day_killed z X-6..X (rok Thyrii: zgadza sie co do rasy).
 //     Gdy brakuje pliku z dnia wczesniej, a dane pasuja do niego, a nie
@@ -25,18 +25,44 @@
 //     gdy brakuje X-1, zostaje przeniesiony na X-1 (razem z historia).
 //  5. Limit czasu na kazde zapytanie (20 s), zeby zawieszone TibiaData
 //     nie blokowalo bota (workflow ma concurrency, kolejne proby czekaja).
+//
+//  v3 (04.12.2026, autor: "zeby dane z dwoch dni sie nie pomieszaly"):
+//  6. GRANICA DOBY = 03:00 czasu w Berlinie przez caly rok (tibia.com
+//     przelicza ok. 03:00-03:15 CET/CEST). Stala 02:00 UTC byla dobra
+//     tylko zima: latem to 04:00, a swieze dane sa od ok. 01:15 UTC.
+//  7. PRZED GRANICA, gdy brakuje pliku wczorajszej publikacji, zapisujemy
+//     go tylko wtedy, gdy suma tygodniowa nie przeczy (najwyzej 2% ras
+//     sie nie zgadza albo nie da sie sprawdzic). Inaczej to juz nowa
+//     publikacja i poczeka na przebieg po 03:00.
+//  Bot jest budzony co godzine z cron-job.org (workflow_dispatch), bo
+//  harmonogram GitHuba spoznia sie o godziny albo gubi przebiegi.
 // ============================================================
 const fs = require('fs');
 const path = require('path');
 const H = require('./historia.js');   // dopisywanie do historia/<swiat>.json (2.99.30)
 
 const API = 'https://api.tibiadata.com/v4';
-const GODZINA_PRZELICZENIA_UTC = 2;
+const STREFA_TIBII = 'Europe/Berlin';
+const GODZINA_PRZELICZENIA = 3;
+const MAX_NIEZGODNYCH = 0.02;
 const MIN_WPISOW = 100;
 const MIN_UDZIAL = 0.8;
 const spij = (ms) => new Promise(r => setTimeout(r, ms));
 const dzien = (d) => d.toISOString().slice(0, 10);
 const minus = (data, n) => new Date(Date.parse(data + 'T00:00:00Z') - n * 86400000).toISOString().slice(0, 10);
+const FMT = new Intl.DateTimeFormat('en-CA', { timeZone: STREFA_TIBII,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+// { data, godzina } w strefie tibia.com.
+function czasTibii(d) {
+    const p = {};
+    FMT.formatToParts(d).forEach(x => { p[x.type] = x.value; });
+    return { data: p.year + '-' + p.month + '-' + p.day, godzina: parseInt(p.hour, 10) % 24 };
+}
+// Dzien publikacji, ktora tibia.com pokazuje w chwili `d`.
+function publikacjaW(d) {
+    const c = czasTibii(d);
+    return c.godzina >= GODZINA_PRZELICZENIA ? c.data : minus(c.data, 1);
+}
 
 async function json(url) {
     for (let proba = 0; proba < 3; proba++) {
@@ -113,7 +139,7 @@ function naprawNazwy(swiat, katalog) {
         const p = czytaj(katalog, X);
         if (!wpisy(p) || fs.existsSync(plikSwiata(katalog, W))) continue;
         const ts = Date.parse((p.information || {}).timestamp || '');
-        const wczesny = !isNaN(ts) && dzien(new Date(ts)) === X && new Date(ts).getUTCHours() < GODZINA_PRZELICZENIA_UTC;
+        const wczesny = !isNaN(ts) && publikacjaW(new Date(ts)) < X;
         const pasujeWczoraj = niezgodnosc(katalog, W, wpisy(p)) === 0;
         if (!wczesny && !pasujeWczoraj) continue;
         fs.renameSync(plikSwiata(katalog, X), plikSwiata(katalog, W));
@@ -130,10 +156,11 @@ async function main() {
     if (!swiaty.length) { console.log('Brak listy swiatow z TibiaData.'); process.exitCode = 1; return; }
 
     const teraz = new Date();
-    // 1. Dzien publikacji, ktora tibia.com teraz pokazuje.
-    const pub = teraz.getUTCHours() >= GODZINA_PRZELICZENIA_UTC ? dzien(teraz) : minus(dzien(teraz), 1);
+    // 1. Dzien publikacji, ktora tibia.com teraz pokazuje (6).
+    const pub = publikacjaW(teraz);
+    const przedGranica = czasTibii(teraz).godzina < GODZINA_PRZELICZENIA;
 
-    let zapisane = 0, juzBylo = 0, nieswieze = 0, niepelne = 0, przesuniete = 0, naprawione = 0, bledy = 0;
+    let zapisane = 0, juzBylo = 0, nieswieze = 0, niepelne = 0, przesuniete = 0, naprawione = 0, bledy = 0, niepewne = 0;
     for (const swiat of swiaty) {
         const katalog = path.join('data', swiat.toLowerCase());
         naprawione += naprawNazwy(swiat, katalog);
@@ -151,6 +178,13 @@ async function main() {
 
         // 3. Pusta albo ucieta lista.
         if (e.length < MIN_WPISOW || (poprzedni && e.length < wpisy(poprzedni[1]).length * MIN_UDZIAL)) { niepelne++; continue; }
+
+        // 7. Przed 03:00 to moze byc juz nowa publikacja: suma tygodniowa
+        // musi pasowac do wczorajszej, inaczej czekamy na przebieg po granicy.
+        if (przedGranica) {
+            const z = niezgodnosc(katalog, pub, e);
+            if (z !== null && z > e.length * MAX_NIEZGODNYCH) { niepewne++; continue; }
+        }
 
         // 2. Brakuje pliku z dnia wczesniej: czyje to dane?
         let cel = pub;
@@ -173,7 +207,7 @@ async function main() {
     }
     console.log(teraz.toISOString().slice(0, 16) + ' (publikacja ' + pub + '): zapisane ' + zapisane + ', juz byly ' + juzBylo
         + ', nieswieze ' + nieswieze + ', niepelne ' + niepelne + ', pod dniem wczesniej ' + przesuniete
-        + ', naprawione nazwy ' + naprawione + ', bledy ' + bledy + ' (swiatow ' + swiaty.length + ')');
+        + ', naprawione nazwy ' + naprawione + ', niepewne przed 03:00 ' + niepewne + ', bledy ' + bledy + ' (swiatow ' + swiaty.length + ')');
 }
 
 main();
